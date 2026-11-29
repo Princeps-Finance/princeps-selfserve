@@ -6,6 +6,7 @@ import { IllustrationComponent } from '../../../shared/components/illustration.c
 import { TrustFooterComponent } from '../../privacy/trust-footer.component';
 import { TPipe } from '../../../core/i18n/t.pipe';
 import { APPLY } from '../apply-routes';
+import { ACCOUNT } from '../../account/account-routes';
 
 @Component({
   selector: 'app-welcome-intent',
@@ -41,11 +42,10 @@ import { APPLY } from '../apply-routes';
         </div>
       </div>
 
-      @if (accountsUrl) {
-        <div class="signin">
-          <a class="link" [attr.href]="accountsUrl">{{ 'welcome.signin' | t }}</a>
-        </div>
-      }
+      <!-- A customer who already has a loan signs in to their account here to see and repay it. -->
+      <div class="signin">
+        <a class="link" [routerLink]="signInPath">{{ 'welcome.signin' | t }}</a>
+      </div>
 
       <app-trust-footer />
     </section>
@@ -168,5 +168,5 @@ import { APPLY } from '../apply-routes';
 export class WelcomeIntentComponent {
   protected readonly applyPath = APPLY.bvn;
   protected readonly checkPath = APPLY.checkEmployment;
-  protected readonly accountsUrl = import.meta.env?.NG_APP_ACCOUNTS_URL?.trim();
+  protected readonly signInPath = ACCOUNT.signIn;
 }

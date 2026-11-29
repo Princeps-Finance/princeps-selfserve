@@ -151,5 +151,10 @@ export const routes: Routes = [
       { path: '**', redirectTo: 'welcome' },
     ],
   },
+  {
+    path: 'account',
+    loadChildren: () =>
+      import('./features/account/account.routes').then((routeModule) => routeModule.ACCOUNT_ROUTES),
+  },
   { path: '**', redirectTo: '' },
 ];

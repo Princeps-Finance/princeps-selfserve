@@ -1,5 +1,7 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, effect, inject } from '@angular/core';
-import { Router, RouterOutlet } from '@angular/router';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
+import { filter, map } from 'rxjs';
 import { PrivacyDialogComponent } from './features/privacy/privacy-dialog.component';
 import { PrivacyService } from './features/privacy/privacy.service';
 import { PwaBannerComponent } from './features/install/pwa-banner.component';
@@ -38,6 +40,15 @@ export class App {
   protected readonly install = inject(InstallService);
   private readonly session = inject(ApplicationSession);
   private readonly router = inject(Router);
+  /** The customer account (/account) has its own session, navigation bar and Support pill; the application's rules below do not apply there. */
+  private readonly isAccountUrl = (url: string) => /^\/account(?:[/?#]|$)/.test(url);
+  protected readonly onAccount = toSignal(
+    this.router.events.pipe(
+      filter((event) => event instanceof NavigationEnd),
+      map((event) => this.isAccountUrl(event.urlAfterRedirects)),
+    ),
+    { initialValue: this.isAccountUrl(this.router.url) },
+  );
   constructor() {
     clearLegacyCustomerStorage();
     this.haptics.listen();
@@ -45,7 +56,7 @@ export class App {
     const restore = (event: PageTransitionEvent) => {
       if (event.persisted) {
         reset();
-        void this.router.navigateByUrl('/apply/bvn');
+        if (!this.isAccountUrl(this.router.url)) void this.router.navigateByUrl('/apply/bvn');
       }
     };
     window.addEventListener('pagehide', reset);
@@ -58,6 +69,7 @@ export class App {
       if (
         this.session.generation() > 0 &&
         !this.session.applicationId() &&
+        !this.isAccountUrl(this.router.url) &&
         !['/', '/apply', '/apply/welcome', '/apply/bvn'].includes(this.router.url.split(/[?#]/)[0])
       )
         void this.router.navigateByUrl('/apply/bvn');
