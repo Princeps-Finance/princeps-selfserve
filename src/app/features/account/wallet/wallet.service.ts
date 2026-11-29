@@ -1,8 +1,8 @@
-import { Injectable, effect, inject, signal } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import type { PaymentMethodCard, Wallet, WalletTransaction } from '../data-access/account-contract';
 import { ACCOUNT_API } from '../data-access/account-api';
 import { SessionService } from '../session/session.service';
-import type { LoadState } from '../loans/loan-book.service';
+import { type LoadState, loadForSession } from '../session/load-for-session';
 
 /** The customer's wallet, saved cards and wallet activity, loaded once and shared. Cleared on sign out. */
 @Injectable({ providedIn: 'root' })
@@ -18,42 +18,37 @@ export class WalletService {
   readonly txState = signal<LoadState>('idle');
 
   constructor() {
-    effect(() => {
-      if (!this.session.signedIn()) this.clear();
-    });
+    this.session.onCustomerChange(() => this.clear());
   }
 
-  async loadWallet(force = false): Promise<void> {
-    if (!force && (this.walletState() === 'loading' || this.walletState() === 'ready')) return;
-    this.walletState.set('loading');
-    try {
-      this.wallet.set(await this.api.getWallet());
-      this.walletState.set('ready');
-    } catch {
-      this.walletState.set('error');
-    }
+  loadWallet(force = false): Promise<void> {
+    return loadForSession(
+      this.session,
+      this.walletState,
+      this.wallet,
+      () => this.api.getWallet(),
+      force,
+    );
   }
 
-  async loadCards(force = false): Promise<void> {
-    if (!force && (this.cardsState() === 'loading' || this.cardsState() === 'ready')) return;
-    this.cardsState.set('loading');
-    try {
-      this.cards.set(await this.api.listCards());
-      this.cardsState.set('ready');
-    } catch {
-      this.cardsState.set('error');
-    }
+  loadCards(force = false): Promise<void> {
+    return loadForSession(
+      this.session,
+      this.cardsState,
+      this.cards,
+      () => this.api.listCards(),
+      force,
+    );
   }
 
-  async loadTransactions(force = false): Promise<void> {
-    if (!force && (this.txState() === 'loading' || this.txState() === 'ready')) return;
-    this.txState.set('loading');
-    try {
-      this.transactions.set(await this.api.listWalletTransactions());
-      this.txState.set('ready');
-    } catch {
-      this.txState.set('error');
-    }
+  loadTransactions(force = false): Promise<void> {
+    return loadForSession(
+      this.session,
+      this.txState,
+      this.transactions,
+      () => this.api.listWalletTransactions(),
+      force,
+    );
   }
 
   /** After any money moved: everything that shows money is loaded again. */

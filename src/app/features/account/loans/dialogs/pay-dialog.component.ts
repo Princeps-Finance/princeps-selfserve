@@ -12,7 +12,7 @@ import {
 import type { LoanAccount, PayResult } from '../../data-access/account-contract';
 import { ACCOUNT_API } from '../../data-access/account-api';
 import { formatNaira } from '../../format';
-import { AttemptKey } from '../../idempotency';
+import { MoneyAttempts } from '../../money-attempts.service';
 import { LangService } from '../../../../core/i18n/lang.service';
 import { TPipe } from '../../../../core/i18n/t.pipe';
 import { LoanBookService } from '../loan-book.service';
@@ -51,6 +51,7 @@ type Phase = 'form' | 'working' | 'done' | 'failed';
                 type="button"
                 class="chip"
                 [attr.aria-pressed]="mode() === 'due'"
+                [disabled]="locked()"
                 (click)="pick('due')"
               >
                 {{ 'account.pay.due' | t }} · {{ money(dueAmount()) }}
@@ -59,6 +60,7 @@ type Phase = 'form' | 'working' | 'done' | 'failed';
                 type="button"
                 class="chip"
                 [attr.aria-pressed]="mode() === 'other'"
+                [disabled]="locked()"
                 (click)="pick('other')"
               >
                 {{ 'account.pay.other' | t }}
@@ -75,6 +77,7 @@ type Phase = 'form' | 'working' | 'done' | 'failed';
                   inputmode="numeric"
                   autocomplete="off"
                   [value]="typed()"
+                  [disabled]="locked()"
                   (input)="onType($event)"
                 />
               </div>
@@ -90,6 +93,7 @@ type Phase = 'form' | 'working' | 'done' | 'failed';
               [cards]="wallet.cards()"
               [amount]="amount()"
               [online]="true"
+              [locked]="locked()"
               [(choice)]="choice"
             />
 
@@ -201,7 +205,11 @@ export class PayDialogComponent {
   protected readonly wallet = inject(WalletService);
   protected readonly money = formatNaira;
 
-  private readonly attempt = new AttemptKey();
+  private readonly attempts = inject(MoneyAttempts);
+  /** One attempt per loan: reopening this dialog finds it again. */
+  private readonly attemptId = computed(() => `pay:${this.loan().id}`);
+  /** An earlier payment's outcome is not known yet: it is shown as it was and can only be waited for or retried unchanged. */
+  protected readonly locked = computed(() => !!this.attempts.unresolved(this.attemptId()));
   protected readonly phase = signal<Phase>('form');
   protected readonly mode = signal<'due' | 'other'>('due');
   protected readonly typed = signal('');
@@ -236,14 +244,32 @@ export class PayDialogComponent {
   }
 
   private reset(): void {
-    this.attempt.reset();
+    this.paid.set(null);
+    void this.wallet.loadWallet(true);
+    const pending = this.attempts.unresolved<PayResult>(this.attemptId());
+    if (pending) {
+      // Closing the window did not cancel that payment. Show exactly what was sent, then wait for it or offer it again as it was.
+      const { amount, source, cardId } = pending.details;
+      this.mode.set(amount === this.dueAmount() ? 'due' : 'other');
+      this.typed.set(amount.toLocaleString('en-NG'));
+      this.choice.set({ source, ...(cardId ? { cardId } : {}) });
+      void this.wallet.loadCards(true);
+      if (pending.running) {
+        this.phase.set('working');
+        this.failure.set('');
+        void pending.running.then((res) => this.settle(res));
+      } else {
+        this.phase.set('failed');
+        this.failure.set(this.lang.t('account.pay.fail.service-down'));
+      }
+      return;
+    }
     this.phase.set('form');
     this.mode.set('due');
     this.typed.set('');
     this.failure.set('');
-    this.paid.set(null);
-    void this.wallet.loadWallet(true);
     void this.wallet.loadCards(true).then(() => {
+      if (this.locked()) return;
       const def = this.wallet.cards().find((c) => c.isDefault);
       // Start on the wallet when it covers the amount; otherwise on the default card.
       this.choice.set(
@@ -255,11 +281,13 @@ export class PayDialogComponent {
   }
 
   protected pick(mode: 'due' | 'other'): void {
+    if (this.locked()) return;
     this.mode.set(mode);
     this.failure.set('');
   }
 
   protected onType(evt: Event): void {
+    if (this.locked()) return;
     const el = evt.target as HTMLInputElement;
     const digits = el.value.replace(/\D/g, '');
     this.typed.set(digits ? Number(digits).toLocaleString('en-NG') : '');
@@ -269,24 +297,29 @@ export class PayDialogComponent {
   protected async pay(): Promise<void> {
     if (!this.canPay()) return;
     this.failure.set('');
-    // Locked at once: a second tap while this one runs does nothing, and the idempotency key covers a retry after a dropped connection.
+    // Locked at once: a second tap while this one runs does nothing. The attempt (and its idempotency key) outlives this window,
+    // so closing and reopening it, or retrying after a dropped connection, can never charge twice.
     this.phase.set('working');
-    let res: PayResult;
-    try {
-      const c = this.choice();
-      const key = this.attempt.for(
-        `${this.loan().id}|${this.amount()}|${c.source}|${c.cardId ?? ''}`,
-      );
-      res = await this.api.payLoan({
-        loanId: this.loan().id,
-        amount: this.amount(),
-        source: c.source,
-        ...(c.cardId ? { cardId: c.cardId } : {}),
-        idempotencyKey: key,
-      });
-    } catch {
-      res = { status: 'failed', reason: 'service-down' };
-    }
+    const c = this.choice();
+    const loanId = this.loan().id;
+    const res = await this.attempts.run<PayResult>(
+      this.attemptId(),
+      { amount: this.amount(), source: c.source, ...(c.cardId ? { cardId: c.cardId } : {}) },
+      (key, d) =>
+        this.api.payLoan({
+          loanId,
+          amount: d.amount,
+          source: d.source,
+          ...(d.cardId ? { cardId: d.cardId } : {}),
+          idempotencyKey: key,
+        }),
+    );
+    this.settle(res);
+  }
+
+  /** Shows an answer once, whether it reached the window that sent the payment or one reopened while it ran. */
+  private settle(res: PayResult): void {
+    if (this.phase() !== 'working') return;
     if (res.status === 'redirect') {
       // The provider's page takes the payment; the customer comes back to a page that shows the result.
       window.location.assign(res.url);
@@ -299,9 +332,8 @@ export class PayDialogComponent {
       void this.book.loadPayments(true);
       this.wallet.refreshAll();
     } else {
+      // A clear "no" ends the attempt; a dropped connection keeps it (see MoneyAttempts), so "try again" resends it unchanged.
       this.phase.set('failed');
-      // A clear "no" ends the attempt. A dropped connection keeps the key, so trying again can never charge twice.
-      if (res.reason !== 'service-down') this.attempt.reset();
       this.failure.set(this.lang.t(`account.pay.fail.${res.reason}`));
     }
   }

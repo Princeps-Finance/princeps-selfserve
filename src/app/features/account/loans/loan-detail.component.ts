@@ -12,7 +12,6 @@ import { ActivatedRoute, RouterLink } from '@angular/router';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { map } from 'rxjs';
 import { APPLY_START } from '../account-routes';
-import { apiOrigin } from '../../../core/api-origin';
 import type { LoanAccountDetail, LoanDocument, Payment } from '../data-access/account-contract';
 import { ACCOUNT_API } from '../data-access/account-api';
 import { formatDay, formatNaira } from '../format';
@@ -732,12 +731,30 @@ export class LoanDetailComponent implements OnInit {
     }
   }
 
-  protected openDoc(d: LoanDocument): void {
-    window.open(
-      `${apiOrigin()}/api/account/documents/${encodeURIComponent(d.id)}`,
-      '_blank',
-      'noopener',
-    );
+  /**
+   * Fetches the PDF with the session (cookie or bearer token) and shows it. The tab is opened at once, inside the tap, because
+   * phones block a tab opened after waiting; the PDF is put into it when it arrives. If the browser blocks the tab anyway, the PDF
+   * is downloaded instead.
+   */
+  protected async openDoc(d: LoanDocument): Promise<void> {
+    const tab = window.open('', '_blank');
+    if (tab) tab.opener = null;
+    try {
+      const pdf = await this.api.getDocument(d.id);
+      const url = URL.createObjectURL(new Blob([pdf], { type: 'application/pdf' }));
+      if (tab && !tab.closed) tab.location.href = url;
+      else {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `${d.name}.pdf`;
+        link.click();
+      }
+      // The tab has its own copy once loaded; free ours after a while.
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch {
+      tab?.close();
+      this.toast.error(this.lang.t('account.loan.docs.error'), 5000);
+    }
   }
 
   /** Arrow keys move between the tabs. */

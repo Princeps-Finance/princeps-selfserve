@@ -1,4 +1,5 @@
 import { InjectionToken, inject } from '@angular/core';
+import type { Observable } from 'rxjs';
 import { HttpAccountApi } from './http-account-api';
 import type {
   AccountLookupResult,
@@ -92,6 +93,11 @@ export type CodeCheck =
  * settlement holds and limits instead. The server checks everything; the app never decides on its own that it is good.
  */
 export interface AccountApi {
+  /**
+   * Fires when a call that needs a signed-in session is refused with 401: the session ended (idle 15 minutes, its hard limit, or
+   * signed out elsewhere). Wrong codes on the sign-in calls themselves never fire it.
+   */
+  readonly sessionEnded: Observable<void>;
   /** The phone numbers and emails tied to the BVN, masked, so the customer can choose where the code goes. */
   getContactOptions(bvn: string): Promise<ContactLookup>;
   requestCode(bvn: string, destination?: CodeDestination): Promise<CodeRequest>;
@@ -119,6 +125,8 @@ export interface AccountApi {
   getLoan(id: string): Promise<LoanAccountDetail | null>;
   listPayments(): Promise<Payment[]>;
   listLoanDocuments(loanId: string): Promise<LoanDocument[]>;
+  /** One document's PDF, fetched with the session like every other call. Rejects when it cannot be fetched. */
+  getDocument(id: string): Promise<Blob>;
 
   payLoan(input: PayLoanInput): Promise<PayResult>;
   /** After an online payment: what the server says happened (it hears from the provider directly). */

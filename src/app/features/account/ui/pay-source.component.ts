@@ -21,6 +21,7 @@ export interface PayChoice {
         role="radio"
         class="opt"
         [attr.aria-checked]="choice().source === 'wallet'"
+        [disabled]="locked()"
         (click)="choice.set({ source: 'wallet' })"
       >
         <app-svg-icon name="wallet" [size]="22" />
@@ -38,6 +39,7 @@ export interface PayChoice {
           role="radio"
           class="opt"
           [attr.aria-checked]="choice().source === 'card' && choice().cardId === c.id"
+          [disabled]="locked()"
           (click)="choice.set({ source: 'card', cardId: c.id })"
         >
           <app-svg-icon name="card" [size]="22" />
@@ -54,6 +56,7 @@ export interface PayChoice {
           role="radio"
           class="opt"
           [attr.aria-checked]="choice().source === 'online'"
+          [disabled]="locked()"
           (click)="choice.set({ source: 'online' })"
         >
           <app-svg-icon name="payments" [size]="22" />
@@ -71,6 +74,12 @@ export interface PayChoice {
   `,
   styles: [
     `
+      button:disabled {
+        cursor: not-allowed;
+      }
+      button:disabled:not([aria-checked='true']) {
+        opacity: 0.5;
+      }
       .group {
         display: flex;
         flex-direction: column;
@@ -141,5 +150,7 @@ export class PaySourceComponent {
   /** Offer "Pay online" (the provider's hosted checkout). */
   readonly online = input(false);
   readonly choice = model.required<PayChoice>();
+  /** True while an earlier payment's outcome is unknown: it must be retried as it was, so the source cannot change. */
+  readonly locked = input(false);
   protected readonly money = formatNaira;
 }

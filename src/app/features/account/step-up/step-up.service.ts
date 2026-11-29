@@ -1,5 +1,6 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { ACCOUNT_API } from '../data-access/account-api';
+import { SessionService } from '../session/session.service';
 
 /**
  * Asks the customer to confirm something sensitive (removing a card, changing a phone number, removing a passkey). With a passkey
@@ -14,6 +15,11 @@ export class StepUpService {
   private resolver: ((code: string | null) => void) | null = null;
 
   private readonly api = inject(ACCOUNT_API);
+
+  constructor() {
+    // A question for a customer who has signed out is cancelled, never shown to the next one.
+    inject(SessionService).onCustomerChange(() => this.answer(null));
+  }
 
   async ask(purpose: string): Promise<string | null> {
     try {

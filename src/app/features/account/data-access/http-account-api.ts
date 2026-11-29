@@ -1,6 +1,6 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { firstValueFrom, timeout } from 'rxjs';
+import { Subject, firstValueFrom, timeout } from 'rxjs';
 import { z } from 'zod/mini';
 import { apiOrigin } from '../../../core/api-origin';
 import { parseApiResponse } from '../../apply/data-access/api-response';
@@ -103,6 +103,9 @@ const CodeCheckSchema = z.object({
 const CustomerReplySchema = z.object({ customer: CustomerSchema });
 const NoBody = z.unknown();
 
+/** Calls made before there is a session (options, codes, device and passkey sign-in). Their 401s are about the code, not a session. */
+const SIGN_IN_PATHS = '/api/account/sign-in/';
+
 /** The response header the API sets on a successful sign-in (see `POST /api/account/sign-in/verify` in the live Swagger). */
 const SESSION_TOKEN_HEADER = 'x-account-session-token';
 
@@ -134,6 +137,8 @@ function refusalBody(raw: unknown): unknown {
 export class HttpAccountApi implements AccountApi {
   private readonly http = inject(HttpClient);
   private sessionToken: string | null = null;
+  private readonly ended = new Subject<void>();
+  readonly sessionEnded = this.ended.asObservable();
 
   private async call<T>(
     method: 'GET' | 'POST' | 'DELETE',
@@ -153,7 +158,7 @@ export class HttpAccountApi implements AccountApi {
               observe: 'response',
               headers: {
                 ...(options.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : {}),
-                ...(this.sessionToken ? { Authorization: `Bearer ${this.sessionToken}` } : {}),
+                ...this.authorization(),
               },
               credentials: 'include',
               cache: 'no-store',
@@ -176,8 +181,9 @@ export class HttpAccountApi implements AccountApi {
         }
       } catch (err) {
         if (err instanceof HttpErrorResponse && err.status > 0 && err.status < 500) {
-          // 401: the session ended (idle 15 minutes, hard limit, or signed out elsewhere). Forget the token.
-          if (err.status === 401) this.sessionToken = null;
+          // 401 from a call that needs a session: it ended (idle 15 minutes, hard limit, or signed out elsewhere). Forget the token
+          // and say so, so the screens sign out too. On the sign-in calls a 401 only means a wrong code.
+          if (err.status === 401 && !path.startsWith(SIGN_IN_PATHS)) this.endSession();
           const error = refusalBody(err.error);
           const parsed = schema.safeParse(error);
           return {
@@ -417,6 +423,40 @@ export class HttpAccountApi implements AccountApi {
       body: {},
     });
     return r.ok && r.data ? r.data.target : null;
+  }
+
+  /** The bearer token, when the API gave one this visit. (In cookie mode there is none and the cookie goes on its own.) */
+  private authorization(): Record<string, string> {
+    return this.sessionToken ? { Authorization: `Bearer ${this.sessionToken}` } : {};
+  }
+
+  private endSession(): void {
+    this.sessionToken = null;
+    this.ended.next();
+  }
+
+  /**
+   * A document is fetched here, not by opening its address in a tab: a new tab would carry the cookie but never the bearer token,
+   * so in token mode it would be refused.
+   */
+  async getDocument(id: string): Promise<Blob> {
+    try {
+      return await firstValueFrom(
+        this.http
+          .get(`${apiOrigin()}/api/account/documents/${encodeURIComponent(id)}`, {
+            responseType: 'blob',
+            headers: this.authorization(),
+            credentials: 'include',
+            cache: 'no-store',
+            redirect: 'error',
+          })
+          .pipe(timeout(TIMEOUT_MS)),
+      );
+    } catch (err) {
+      if (err instanceof HttpErrorResponse && err.status === 401) this.endSession();
+      logWarn('document unavailable', err);
+      throw new Error('document unavailable');
+    }
   }
 
   async listLoanDocuments(loanId: string): Promise<LoanDocument[]> {

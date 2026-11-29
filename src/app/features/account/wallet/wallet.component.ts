@@ -8,13 +8,13 @@ import {
   signal,
 } from '@angular/core';
 import { Router } from '@angular/router';
-import type { PaymentMethodCard } from '../data-access/account-contract';
+import type { PaymentMethodCard, TopUpResult } from '../data-access/account-contract';
 import { ACCOUNT_API } from '../data-access/account-api';
 import { formatDay, formatNaira } from '../format';
 import { LangService } from '../../../core/i18n/lang.service';
 import { TPipe } from '../../../core/i18n/t.pipe';
 import { StepUpService } from '../step-up/step-up.service';
-import { AttemptKey } from '../idempotency';
+import { MoneyAttempts } from '../money-attempts.service';
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import { WalletService } from './wallet.service';
 import { ModalComponent } from '../ui/modal.component';
@@ -22,6 +22,9 @@ import { PaymentCardComponent } from '../ui/payment-card.component';
 import { SvgIconComponent } from '../ui/svg-icon.component';
 
 /** The wallet: a balance, the virtual account to top it up by transfer, top-up by card (no withdrawals), saved cards, and the activity. */
+/** The wallet has one top-up attempt at a time. */
+const TOP_UP = 'wallet-top-up';
+
 @Component({
   selector: 'app-wallet',
   imports: [CardComponent, PaymentCardComponent, TPipe, SvgIconComponent, ModalComponent],
@@ -194,11 +197,17 @@ import { SvgIconComponent } from '../ui/svg-icon.component';
               inputmode="numeric"
               autocomplete="off"
               [value]="topUpTyped()"
+              [disabled]="topUpLocked()"
               (input)="onTopUpType($event)"
             />
           </div>
           <label class="label" for="tu-card">{{ 'account.cards.title' | t }}</label>
-          <select id="tu-card" class="select" (change)="topUpCard.set($any($event.target).value)">
+          <select
+            id="tu-card"
+            class="select"
+            [disabled]="topUpLocked()"
+            (change)="topUpCard.set($any($event.target).value)"
+          >
             @for (c of store.cards(); track c.id) {
               <option [value]="c.id" [selected]="c.id === topUpCard()">
                 {{ c.brand }} •••• {{ c.last4 }}
@@ -494,6 +503,9 @@ export class WalletComponent implements OnInit {
   protected readonly topUpCard = signal('');
   protected readonly topUpBusy = signal(false);
   protected readonly topUpError = signal('');
+  private readonly attempts = inject(MoneyAttempts);
+  /** An earlier top-up's outcome is not known yet: it can only be waited for or retried unchanged. */
+  protected readonly topUpLocked = computed(() => !!this.attempts.unresolved(TOP_UP));
   protected readonly topUpAmount = computed(
     () => Number(this.topUpTyped().replace(/\D/g, '')) || 0,
   );
@@ -514,6 +526,21 @@ export class WalletComponent implements OnInit {
   }
 
   protected openTopUp(): void {
+    const pending = this.attempts.unresolved<TopUpResult>(TOP_UP);
+    if (pending) {
+      // Closing the window did not cancel that top-up. Show exactly what was sent, then wait for it or offer it again as it was.
+      this.topUpTyped.set(pending.details.amount.toLocaleString('en-NG'));
+      this.topUpCard.set(pending.details.cardId ?? '');
+      this.topUpOpen.set(true);
+      if (pending.running) {
+        this.topUpError.set('');
+        this.topUpBusy.set(true);
+        void pending.running.then((res) => this.settleTopUp(res));
+      } else {
+        this.topUpError.set(this.lang.t('account.pay.fail.service-down'));
+      }
+      return;
+    }
     this.topUpTyped.set('');
     this.topUpError.set('');
     this.topUpCard.set(
@@ -523,37 +550,38 @@ export class WalletComponent implements OnInit {
   }
 
   protected onTopUpType(evt: Event): void {
+    if (this.topUpLocked()) return;
     const el = evt.target as HTMLInputElement;
     const digits = el.value.replace(/\D/g, '');
     this.topUpTyped.set(digits ? Number(digits).toLocaleString('en-NG') : '');
     el.value = this.topUpTyped();
   }
 
-  private readonly attempt = new AttemptKey();
-
   protected async topUp(): Promise<void> {
     if (this.topUpAmount() < 100 || this.topUpBusy()) return;
     this.topUpError.set('');
     this.topUpBusy.set(true);
-    try {
-      const res = await this.api.topUpWallet({
-        amount: this.topUpAmount(),
-        cardId: this.topUpCard(),
-        idempotencyKey: this.attempt.for(`${this.topUpAmount()}|${this.topUpCard()}`),
-      });
-      if (res.status === 'successful') {
-        this.attempt.reset();
-        this.topUpOpen.set(false);
-        this.toast.success(this.lang.t('account.wallet.topup.done'), 4000);
-        this.store.refreshAll();
-      } else {
-        if (res.reason !== 'service-down') this.attempt.reset();
-        this.topUpError.set(this.lang.t(`account.pay.fail.${res.reason}`));
-      }
-    } catch {
-      this.topUpError.set(this.lang.t('account.pay.fail.service-down'));
-    } finally {
-      this.topUpBusy.set(false);
+    // The attempt (and its idempotency key) outlives this window: reopening it or retrying after a dropped connection never charges twice.
+    const res = await this.attempts.run<TopUpResult>(
+      TOP_UP,
+      { amount: this.topUpAmount(), source: 'card', cardId: this.topUpCard() },
+      (key, d) =>
+        this.api.topUpWallet({ amount: d.amount, cardId: d.cardId ?? '', idempotencyKey: key }),
+    );
+    this.settleTopUp(res);
+  }
+
+  /** Shows an answer once, whether it reached the window that sent the top-up or one reopened while it ran. */
+  private settleTopUp(res: TopUpResult): void {
+    if (!this.topUpBusy()) return;
+    this.topUpBusy.set(false);
+    if (res.status === 'successful') {
+      this.topUpOpen.set(false);
+      this.toast.success(this.lang.t('account.wallet.topup.done'), 4000);
+      this.store.refreshAll();
+    } else {
+      // A clear "no" ends the attempt; a dropped connection keeps it (see MoneyAttempts), so "try again" resends it unchanged.
+      this.topUpError.set(this.lang.t(`account.pay.fail.${res.reason}`));
     }
   }
 

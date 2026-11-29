@@ -13,7 +13,7 @@ import {
 import type { LoanAccount, PayResult, PayoffQuote } from '../../data-access/account-contract';
 import { ACCOUNT_API } from '../../data-access/account-api';
 import { formatNaira } from '../../format';
-import { AttemptKey } from '../../idempotency';
+import { MoneyAttempts } from '../../money-attempts.service';
 import { LangService } from '../../../../core/i18n/lang.service';
 import { TPipe } from '../../../../core/i18n/t.pipe';
 import { LoanBookService } from '../loan-book.service';
@@ -105,6 +105,7 @@ type Phase = 'loading' | 'quote' | 'unavailable' | 'working' | 'done';
                   [walletBalance]="walletBalance()"
                   [cards]="wallet.cards()"
                   [amount]="q.amount"
+                  [locked]="locked()"
                   [(choice)]="choice"
                 />
                 @if (failure()) {
@@ -200,6 +201,11 @@ export class LiquidateDialogComponent implements OnDestroy {
   protected readonly paid = signal<Extract<PayResult, { status: 'successful' }> | null>(null);
   protected readonly choice = signal<PayChoice>({ source: 'wallet' });
   private readonly now = signal(Date.now());
+  private readonly attempts = inject(MoneyAttempts);
+  /** One payoff attempt per loan: reopening this window finds it again instead of fetching a new quote. */
+  private readonly attemptId = computed(() => `liq:${this.loan().id}`);
+  /** An earlier payoff's outcome is not known yet: its quote is shown again and can only be waited for or retried unchanged. */
+  protected readonly locked = computed(() => !!this.attempts.unresolved(this.attemptId()));
   private timer: ReturnType<typeof setInterval> | null = null;
 
   protected readonly expired = computed(() => {
@@ -218,7 +224,8 @@ export class LiquidateDialogComponent implements OnDestroy {
     return (
       !!q &&
       this.phase() === 'quote' &&
-      !this.expired() &&
+      // An unclear payoff is retried as it was even after its quote expired: the server then answers clearly either way.
+      (!this.expired() || this.locked()) &&
       (this.choice().source === 'card' || this.walletBalance() >= q.amount)
     );
   });
@@ -231,11 +238,29 @@ export class LiquidateDialogComponent implements OnDestroy {
   }
 
   protected async load(): Promise<void> {
-    this.phase.set('loading');
     this.failure.set('');
-    this.quote.set(null);
+    this.paid.set(null);
     void this.wallet.loadWallet(true);
     void this.wallet.loadCards(true);
+    const pending = this.attempts.unresolved<PayResult>(this.attemptId());
+    if (pending?.details.quote) {
+      // Closing the window did not cancel that payoff. Show its quote again, then wait for it or offer it again as it was.
+      const { quote, source, cardId } = pending.details;
+      this.quote.set(quote);
+      this.choice.set({ source, ...(cardId ? { cardId } : {}) });
+      this.now.set(Date.now());
+      this.startTimer();
+      if (pending.running) {
+        this.phase.set('working');
+        void pending.running.then((res) => this.settle(res));
+      } else {
+        this.phase.set('quote');
+        this.failure.set(this.lang.t('account.pay.fail.service-down'));
+      }
+      return;
+    }
+    this.phase.set('loading');
+    this.quote.set(null);
     try {
       const q = await this.api.getPayoffQuote(this.loan().id);
       if (!q) {
@@ -251,27 +276,32 @@ export class LiquidateDialogComponent implements OnDestroy {
     }
   }
 
-  private readonly attempt = new AttemptKey();
-
   protected async pay(): Promise<void> {
     const q = this.quote();
     if (!q || !this.canPay()) return;
     this.failure.set('');
     this.phase.set('working');
-    let res: PayResult;
-    try {
-      const c = this.choice();
-      const key = this.attempt.for(`${this.loan().id}|${q.quoteId}|${c.source}|${c.cardId ?? ''}`);
-      res = await this.api.liquidate({
-        loanId: this.loan().id,
-        quoteId: q.quoteId,
-        source: c.source,
-        ...(c.cardId ? { cardId: c.cardId } : {}),
-        idempotencyKey: key,
-      });
-    } catch {
-      res = { status: 'failed', reason: 'service-down' };
-    }
+    const c = this.choice();
+    const loanId = this.loan().id;
+    // The attempt (and its idempotency key) outlives this window: reopening it or retrying after a dropped connection never pays twice.
+    const res = await this.attempts.run<PayResult>(
+      this.attemptId(),
+      { amount: q.amount, source: c.source, ...(c.cardId ? { cardId: c.cardId } : {}), quote: q },
+      (key, d) =>
+        this.api.liquidate({
+          loanId,
+          quoteId: d.quote?.quoteId ?? q.quoteId,
+          source: d.source,
+          ...(d.cardId ? { cardId: d.cardId } : {}),
+          idempotencyKey: key,
+        }),
+    );
+    this.settle(res);
+  }
+
+  /** Shows an answer once, whether it reached the window that sent the payoff or one reopened while it ran. */
+  private settle(res: PayResult): void {
+    if (this.phase() !== 'working') return;
     if (res.status === 'successful') {
       this.paid.set(res);
       this.phase.set('done');
@@ -283,7 +313,6 @@ export class LiquidateDialogComponent implements OnDestroy {
       window.location.assign(res.url);
     } else {
       this.phase.set('quote');
-      if (res.reason !== 'service-down') this.attempt.reset();
       this.failure.set(this.lang.t(`account.pay.fail.${res.reason}`));
     }
   }

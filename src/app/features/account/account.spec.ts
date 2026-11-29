@@ -7,6 +7,8 @@ import { apiOrigin } from '../../core/api-origin';
 import { ACCOUNT_ROUTES } from './account.routes';
 import type { LoanAccount, LoanAccountDetail } from './data-access/account-contract';
 import { HttpAccountApi } from './data-access/http-account-api';
+import { LoanBookService } from './loans/loan-book.service';
+import { SessionService } from './session/session.service';
 
 const api = (path: string) => `${apiOrigin()}/api/account${path}`;
 const wrapped = (data: unknown) => ({ statusCode: 200, status: 'success', code: 'SUCCESS', data });
@@ -115,6 +117,28 @@ describe('customer account (/account)', () => {
       expect(text).toContain('Taken from your salary each month');
     });
   });
+
+  it('signs the customer out and back to sign-in when the server says the session ended', async () => {
+    const harness = await RouterTestingHarness.create();
+    const navigation = harness.navigateByUrl('/account');
+    await answer(api('/session'), { customer: { firstName: 'Ada', fullName: 'Ada Obi' } });
+    await navigation;
+    await answer(api('/loans'), { loans: [loan] });
+
+    const toDetail = harness.navigateByUrl('/account/loans/ln-1');
+    (await vi.waitFor(() => http.expectOne(api('/loans/ln-1')))).flush(
+      { error: { code: 'UNAUTHORIZED', message: 'Sign in to continue.' } },
+      { status: 401, statusText: 'Unauthorized' },
+    );
+    await toDetail;
+    await vi.waitFor(() => {
+      harness.fixture.detectChanges();
+      expect(TestBed.inject(Router).url).toBe('/account/sign-in');
+      expect(harness.routeNativeElement?.textContent).toContain('Sign in to your account');
+    });
+    expect(TestBed.inject(SessionService).signedIn()).toBe(false);
+    expect(TestBed.inject(LoanBookService).loans()).toEqual([]);
+  });
 });
 
 describe('HttpAccountApi', () => {
@@ -136,6 +160,53 @@ describe('HttpAccountApi', () => {
     const first = await vi.waitFor(() => http.expectOne(api('/loans')));
     first.flush(wrapped({ loans: [{ id: 'ln-1' }] }));
     await expect(result).rejects.toThrow('loans unavailable');
+  });
+
+  it('fetches a document with the bearer token, so token sessions can open documents too', async () => {
+    const signIn = client.verifyCode('12345678901', '123456');
+    (await vi.waitFor(() => http.expectOne(api('/sign-in/verify')))).flush(
+      wrapped({ customer: { firstName: 'Ada', fullName: 'Ada Obi' } }),
+      { headers: { 'x-account-session-token': 'tok-9' } },
+    );
+    await signIn;
+
+    const ended = vi.fn();
+    client.sessionEnded.subscribe(ended);
+    const pdf = client.getDocument('ln-1.statement');
+    const request = await vi.waitFor(() => http.expectOne(api('/documents/ln-1.statement')));
+    expect(request.request.headers.get('Authorization')).toBe('Bearer tok-9');
+    expect(request.request.responseType).toBe('blob');
+    request.flush(new Blob(['%PDF-1.4'], { type: 'application/pdf' }));
+    await expect(pdf).resolves.toBeInstanceOf(Blob);
+
+    const refused = client.getDocument('ln-1.statement');
+    (await vi.waitFor(() => http.expectOne(api('/documents/ln-1.statement')))).flush(
+      new Blob(['{}']),
+      { status: 401, statusText: 'Unauthorized' },
+    );
+    await expect(refused).rejects.toThrow('document unavailable');
+    expect(ended).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an ended session for a signed-in call, but not for a wrong sign-in code', async () => {
+    const ended = vi.fn();
+    client.sessionEnded.subscribe(ended);
+
+    const wrongCode = client.verifyCode('12345678901', '000000');
+    (await vi.waitFor(() => http.expectOne(api('/sign-in/verify')))).flush(
+      { status: 'wrong' },
+      { status: 401, statusText: 'Unauthorized' },
+    );
+    await expect(wrongCode).resolves.toEqual({ status: 'wrong' });
+    expect(ended).not.toHaveBeenCalled();
+
+    const loans = client.listLoans();
+    (await vi.waitFor(() => http.expectOne(api('/loans')))).flush(
+      { error: { code: 'UNAUTHORIZED' } },
+      { status: 401, statusText: 'Unauthorized' },
+    );
+    await expect(loans).rejects.toThrow();
+    expect(ended).toHaveBeenCalledTimes(1);
   });
 
   it('reads the reason a code was refused from the error body', async () => {

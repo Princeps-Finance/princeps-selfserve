@@ -1,9 +1,10 @@
-import { Injectable, computed, effect, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import type { LoanAccount, Payment } from '../data-access/account-contract';
 import { ACCOUNT_API } from '../data-access/account-api';
 import { SessionService } from '../session/session.service';
+import { type LoadState, loadForSession } from '../session/load-for-session';
 
-export type LoadState = 'idle' | 'loading' | 'ready' | 'error';
+export type { LoadState };
 
 /** The signed-in customer's loans and payments, loaded once and shared by every screen. Cleared on sign out. */
 @Injectable({ providedIn: 'root' })
@@ -35,31 +36,27 @@ export class LoanBookService {
   readonly next = computed(() => this.open().find((l) => l.nextDueDate) ?? null);
 
   constructor() {
-    effect(() => {
-      if (!this.session.signedIn()) this.clear();
-    });
+    this.session.onCustomerChange(() => this.clear());
   }
 
-  async loadLoans(force = false): Promise<void> {
-    if (!force && (this.loansState() === 'loading' || this.loansState() === 'ready')) return;
-    this.loansState.set('loading');
-    try {
-      this.loans.set(await this.api.listLoans());
-      this.loansState.set('ready');
-    } catch {
-      this.loansState.set('error');
-    }
+  loadLoans(force = false): Promise<void> {
+    return loadForSession(
+      this.session,
+      this.loansState,
+      this.loans,
+      () => this.api.listLoans(),
+      force,
+    );
   }
 
-  async loadPayments(force = false): Promise<void> {
-    if (!force && (this.paymentsState() === 'loading' || this.paymentsState() === 'ready')) return;
-    this.paymentsState.set('loading');
-    try {
-      this.payments.set(await this.api.listPayments());
-      this.paymentsState.set('ready');
-    } catch {
-      this.paymentsState.set('error');
-    }
+  loadPayments(force = false): Promise<void> {
+    return loadForSession(
+      this.session,
+      this.paymentsState,
+      this.payments,
+      () => this.api.listPayments(),
+      force,
+    );
   }
 
   private clear(): void {
