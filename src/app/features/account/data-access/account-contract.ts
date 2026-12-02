@@ -299,8 +299,9 @@ export interface Profile {
   nextOfKin: { name: string; phone: string; relationship: string };
 }
 
+/** What the API lets the customer change. Name, date of birth, BVN and gender come from the BVN record and cannot be changed. */
 export type ProfileUpdate = Partial<
-  Pick<Profile, 'phone' | 'email' | 'gender' | 'maritalStatus' | 'address' | 'work' | 'nextOfKin'>
+  Pick<Profile, 'phone' | 'email' | 'maritalStatus' | 'address' | 'work' | 'nextOfKin'>
 >;
 
 export type ProfileSave =

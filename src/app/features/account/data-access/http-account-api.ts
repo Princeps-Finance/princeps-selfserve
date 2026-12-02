@@ -335,7 +335,7 @@ export class HttpAccountApi implements AccountApi {
     return r.data.passkeys;
   }
 
-  async addPasskey(name: string): Promise<PasskeyResult<Passkey>> {
+  async addPasskey(name: string, code: string): Promise<PasskeyResult<Passkey>> {
     if (!passkeysSupported()) return { status: 'unsupported' };
     const o = await this.call('POST', '/api/account/passkeys/options', PasskeyCreationSchema, {
       body: {},
@@ -353,7 +353,7 @@ export class HttpAccountApi implements AccountApi {
       'POST',
       '/api/account/passkeys',
       z.object({ passkey: PasskeySchema }),
-      { body: { challengeId: o.data.challengeId, name, credential: made } },
+      { body: { challengeId: o.data.challengeId, name, credential: made, code } },
     );
     return v.ok && v.data ? { status: 'ok', value: v.data.passkey } : { status: 'service-down' };
   }

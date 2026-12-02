@@ -181,7 +181,10 @@ export class SecurityComponent implements OnInit {
     this.busy.set(true);
     this.failure.set('');
     try {
-      const res = await this.api.addPasskey(deviceName());
+      // Adding a way to sign in needs fresh proof: an existing passkey, or a code texted to a contact on the BVN.
+      const proof = await this.stepUp.ask(this.lang.t('account.security.add'));
+      if (!proof) return;
+      const res = await this.api.addPasskey(deviceName(), proof);
       if (res.status === 'ok') {
         this.toast.success(this.lang.t('account.security.added.toast'), 3500);
         await this.load();

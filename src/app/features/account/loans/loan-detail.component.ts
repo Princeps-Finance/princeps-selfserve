@@ -247,7 +247,11 @@ const TONE: Record<string, PillTone> = {
                     </div>
                     <div>
                       <dt>{{ 'account.loan.rate' | t }}</dt>
-                      <dd>{{ l.ratePercent }}% · {{ l.terms.interestModel }}</dd>
+                      <!-- 0 means the lending system states no rate: show a dash, not a misleading 0%. -->
+                      <dd>
+                        {{ l.ratePercent ? l.ratePercent + '%' : '—' }} ·
+                        {{ l.terms.interestModel }}
+                      </dd>
                     </div>
                     <div>
                       <dt>{{ 'account.loan.tenor' | t }}</dt>

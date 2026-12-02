@@ -86,11 +86,12 @@ const PHONE = /^(\+234|0)[789][01]\d{8}$/;
                   <dt>BVN</dt>
                   <dd class="mono">{{ p.bvnMasked }}</dd>
                 </div>
+                <!-- Gender comes from the BVN record, like the name: it cannot be changed here. -->
+                <div>
+                  <dt>{{ 'account.profile.gender' | t }}</dt>
+                  <dd>{{ p.gender ? ('account.profile.gender.' + p.gender | t) : '—' }}</dd>
+                </div>
                 @if (editing() !== 'personal') {
-                  <div>
-                    <dt>{{ 'account.profile.gender' | t }}</dt>
-                    <dd>{{ p.gender ? ('account.profile.gender.' + p.gender | t) : '—' }}</dd>
-                  </div>
                   <div>
                     <dt>{{ 'account.profile.marital' | t }}</dt>
                     <dd>
@@ -103,12 +104,6 @@ const PHONE = /^(\+234|0)[789][01]\d{8}$/;
               </dl>
               @if (editing() === 'personal') {
                 <form class="form" [formGroup]="personal" (ngSubmit)="save('personal')">
-                  <label class="label" for="gender">{{ 'account.profile.gender' | t }}</label>
-                  <select id="gender" class="input" formControlName="gender">
-                    <option value="">—</option>
-                    <option value="female">{{ 'account.profile.gender.female' | t }}</option>
-                    <option value="male">{{ 'account.profile.gender.male' | t }}</option>
-                  </select>
                   <label class="label" for="marital">{{ 'account.profile.marital' | t }}</label>
                   <select id="marital" class="input" formControlName="maritalStatus">
                     <option value="">—</option>
@@ -257,7 +252,7 @@ const PHONE = /^(\+234|0)[789][01]\d{8}$/;
                   </div>
                   <div>
                     <dt>{{ 'account.profile.income' | t }}</dt>
-                    <dd>{{ money(p.work.monthlyIncome) }}</dd>
+                    <dd>{{ p.work.monthlyIncome ? money(p.work.monthlyIncome) : '—' }}</dd>
                   </div>
                   <div>
                     <dt>{{ 'account.profile.ippis' | t }}</dt>
@@ -619,7 +614,6 @@ export class ProfileComponent implements OnInit {
   protected readonly failure = signal('');
 
   protected readonly personal = this.fb.group({
-    gender: '' as Profile['gender'],
     maritalStatus: '' as Profile['maritalStatus'],
   });
   protected readonly contact = this.fb.group({
@@ -653,15 +647,14 @@ export class ProfileComponent implements OnInit {
     const p = this.profile();
     if (!p) return;
     this.failure.set('');
-    if (section === 'personal')
-      this.personal.reset({ gender: p.gender, maritalStatus: p.maritalStatus });
+    if (section === 'personal') this.personal.reset({ maritalStatus: p.maritalStatus });
     if (section === 'contact') this.contact.reset({ phone: p.phone, email: p.email });
     if (section === 'address') this.address.reset({ ...p.address });
     if (section === 'work')
       this.work.reset({
         employmentType: p.work.employmentType || 'government',
         employer: p.work.employer,
-        monthlyIncome: String(p.work.monthlyIncome),
+        monthlyIncome: p.work.monthlyIncome ? String(p.work.monthlyIncome) : '',
         ippisNumber: p.work.ippisNumber,
       });
     if (section === 'kin') this.kin.reset({ ...p.nextOfKin });

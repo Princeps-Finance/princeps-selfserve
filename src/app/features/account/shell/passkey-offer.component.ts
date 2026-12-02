@@ -1,3 +1,4 @@
+import { StepUpService } from '../step-up/step-up.service';
 import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { ACCOUNT_API } from '../data-access/account-api';
 import { LangService } from '../../../core/i18n/lang.service';
@@ -65,6 +66,7 @@ export class PasskeyOfferComponent {
   private readonly api = inject(ACCOUNT_API);
   private readonly toast = inject(ToastService);
   private readonly lang = inject(LangService);
+  private readonly stepUp = inject(StepUpService);
   protected readonly busy = signal(false);
   protected readonly failure = signal(false);
 
@@ -73,7 +75,10 @@ export class PasskeyOfferComponent {
     this.busy.set(true);
     this.failure.set(false);
     try {
-      const res = await this.api.addPasskey(deviceName());
+      // Adding a way to sign in needs fresh proof: a code texted to a contact on the BVN (the customer has no passkey yet).
+      const proof = await this.stepUp.ask(this.lang.t('account.security.add'));
+      if (!proof) return;
+      const res = await this.api.addPasskey(deviceName(), proof);
       if (res.status === 'ok') {
         this.toast.success(this.lang.t('account.security.added.toast'), 3500);
         this.offer.dismiss();

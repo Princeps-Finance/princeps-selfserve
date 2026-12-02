@@ -113,7 +113,8 @@ export interface AccountApi {
   /** For a sensitive action: if the customer has a passkey, asks their device to confirm and returns the proof; null when they have none or cancel (then a texted code is used). */
   getPasskeyProof(): Promise<string | null>;
   listPasskeys(): Promise<Passkey[]>;
-  addPasskey(name: string): Promise<PasskeyResult<Passkey>>;
+  /** `code` is fresh step-up proof (a texted code or `passkey:...`): adding a way to sign in is a sensitive change. */
+  addPasskey(name: string, code: string): Promise<PasskeyResult<Passkey>>;
   removePasskey(id: string, code: string): Promise<boolean>;
   /** Who is signed in, or null. Called when the app opens, so a reload keeps the session. */
   session(): Promise<Customer | null>;

@@ -18,6 +18,7 @@ import type {
   SalaryChannel,
 } from '../data-access/account-contract';
 import { ACCOUNT_API } from '../data-access/account-api';
+import { ReferenceDataStore } from '../../apply/data-access/reference-data.store';
 import { formatNaira } from '../format';
 import { TPipe } from '../../../core/i18n/t.pipe';
 import { CardComponent } from '../ui/card.component';
@@ -47,13 +48,6 @@ const WORK: readonly WorkOption[] = [
   },
   { key: 'corper', label: 'account.calc.work.corper', hint: 'account.calc.work.corper.hint' },
   { key: 'private', label: 'account.calc.work.private', hint: 'account.calc.work.private.hint' },
-];
-const EMPLOYERS = [
-  'NSCDC',
-  'Nigerian Correctional Services',
-  'Nigeria Immigration',
-  'Adamawa State SUBEB',
-  'Other (manual review)',
 ];
 
 /**
@@ -142,13 +136,15 @@ const EMPLOYERS = [
         <app-card variant="elevated">
           <h2 class="q">{{ 'account.calc.salary.' + channel() | t }}</h2>
           <form class="form" [formGroup]="form" (ngSubmit)="check()" novalidate>
-            @if (chosen() === 'paramilitary') {
+            @if (needsEmployer()) {
               <label class="label" for="employer">{{ 'account.calc.employer' | t }}</label>
               <app-select-field
                 inputId="employer"
-                [options]="employerOptions"
+                [options]="employerOptions()"
+                [searchable]="employerOptions().length > 8"
                 [title]="'account.calc.employer' | t"
                 [placeholder]="'account.calc.employer.placeholder' | t"
+                [invalid]="form.controls.employer.invalid && form.controls.employer.touched"
                 formControlName="employer"
               />
             }
@@ -212,21 +208,24 @@ const EMPLOYERS = [
               }
             </div>
 
-            @if (needsIppis()) {
-              <label class="label" for="ippis">{{ 'account.calc.ippis' | t }}</label>
-              <input
-                id="ippis"
-                class="input"
-                type="text"
-                inputmode="numeric"
-                placeholder="123456"
-                formControlName="ippisNumber"
-                [attr.aria-invalid]="
-                  form.controls.ippisNumber.invalid && form.controls.ippisNumber.touched
-                    ? 'true'
-                    : null
-                "
-              />
+            <!-- The staff number is always sent: the IPPIS number for federal staff, the staff or service number otherwise. -->
+            <label class="label" for="ippis">{{
+              (channel() === 'ippis' ? 'account.calc.ippis' : 'salary.serviceNumber') | t
+            }}</label>
+            <input
+              id="ippis"
+              class="input"
+              type="text"
+              [attr.inputmode]="channel() === 'ippis' ? 'numeric' : null"
+              autocomplete="off"
+              formControlName="ippisNumber"
+              [attr.aria-invalid]="
+                form.controls.ippisNumber.invalid && form.controls.ippisNumber.touched
+                  ? 'true'
+                  : null
+              "
+            />
+            @if (channel() === 'ippis') {
               <p class="note">{{ 'account.calc.ippis.hint' | t }}</p>
             }
 
@@ -520,10 +519,12 @@ export class CalculatorComponent implements OnInit, OnDestroy {
   protected readonly money = formatNaira;
   protected readonly applyUrl = APPLY_START;
   protected readonly work = WORK;
-  protected readonly employerOptions: SelectOption[] = EMPLOYERS.map((e) => ({
-    value: e,
-    label: e,
-  }));
+  private readonly reference = inject(ReferenceDataStore);
+  /**
+   * Who the customer works for, as the API needs it: the MDA code for state staff, the employer id from the Dedukt list for
+   * federal and paramilitary staff. Both lists are the application's own (GET /api/v2/mdas and /api/v2/paramilitary/employers).
+   */
+  protected readonly employerOptions = signal<SelectOption[]>([]);
 
   protected readonly step = signal<Step>('work');
   protected readonly chosen = signal<Work | null>(null);
@@ -568,7 +569,7 @@ export class CalculatorComponent implements OnInit, OnDestroy {
     employer: '',
     bankCode: ['', [Validators.required]],
     accountNumber: ['', [Validators.required, Validators.pattern(/^\d{10}$/)]],
-    ippisNumber: '',
+    ippisNumber: ['', [Validators.required]],
   });
 
   /** How the salary is paid follows from who the customer works for. */
@@ -576,9 +577,10 @@ export class CalculatorComponent implements OnInit, OnDestroy {
     const w = this.chosen();
     return w === 'state' || w === 'corper' ? 'remita' : w === 'paramilitary' ? 'dedukt' : 'ippis';
   });
-  protected readonly needsIppis = computed(
-    () => this.channel() === 'ippis' || this.channel() === 'dedukt',
-  );
+  protected readonly needsEmployer = computed(() => {
+    const w = this.chosen();
+    return w === 'state' || w === 'federal' || w === 'paramilitary';
+  });
   protected readonly canContinue = computed(() => {
     const w = this.chosen();
     if (!w || w === 'private') return false;
@@ -619,7 +621,29 @@ export class CalculatorComponent implements OnInit, OnDestroy {
   protected toSalary(): void {
     if (!this.canContinue()) return;
     this.problem.set('');
+    this.form.controls.employer.reset('');
+    this.form.controls.employer.setValidators(this.needsEmployer() ? Validators.required : null);
+    this.form.controls.employer.updateValueAndValidity();
+    void this.loadEmployers();
     this.step.set('salary');
+  }
+
+  private async loadEmployers(): Promise<void> {
+    const w = this.chosen();
+    this.employerOptions.set([]);
+    if (!this.needsEmployer()) return;
+    try {
+      const options: SelectOption[] =
+        w === 'state'
+          ? (await this.reference.mdas()).map((m) => ({
+              value: m.code,
+              label: `${m.name} · ${m.state}`,
+            }))
+          : (await this.reference.employers()).map((e) => ({ value: e.id, label: e.name }));
+      if (this.chosen() === w) this.employerOptions.set(options);
+    } catch {
+      if (this.chosen() === w) this.problem.set('account.calc.error.down');
+    }
   }
 
   /** Looks the account name up once a bank and all 10 digits are in; any change starts over. */
@@ -652,16 +676,19 @@ export class CalculatorComponent implements OnInit, OnDestroy {
     this.form.markAllAsTouched();
     const v = this.form.getRawValue();
     const w = this.chosen();
+    const staffNumber = v.ippisNumber.trim();
     if (
       !w ||
       w === 'private' ||
       this.busy() ||
+      this.form.controls.employer.invalid ||
       this.form.controls.bankCode.invalid ||
       this.form.controls.accountNumber.invalid ||
+      !staffNumber ||
       !this.lookupReady()
     )
       return;
-    if (this.needsIppis() && !/^\d+$/.test(v.ippisNumber)) {
+    if (this.channel() === 'ippis' && !/^\d+$/.test(staffNumber)) {
       this.problem.set('account.calc.ippis.invalid');
       return;
     }
@@ -675,8 +702,9 @@ export class CalculatorComponent implements OnInit, OnDestroy {
       channel: this.channel(),
       bankCode: v.bankCode,
       accountNumber: v.accountNumber,
-      ...(this.needsIppis() ? { ippisNumber: v.ippisNumber } : {}),
-      ...(w === 'paramilitary' && v.employer ? { employer: v.employer } : {}),
+      // Always the staff number; the employer is the MDA code (state) or the Dedukt employer id (federal, paramilitary).
+      ippisNumber: staffNumber,
+      ...(this.needsEmployer() ? { employer: v.employer } : {}),
     };
     this.busy.set(true);
     this.problem.set('');
