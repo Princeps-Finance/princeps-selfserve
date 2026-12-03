@@ -11,7 +11,17 @@ export const LANGUAGES: readonly { code: Lang; endonym: string; english: string;
   ] as const;
 
 export const loadTranslation: Record<Exclude<Lang, 'en'>, () => Promise<Dictionary>> = {
-  yo: () => import('./dictionaries/yo').then(({ yoruba }) => yoruba),
-  ig: () => import('./dictionaries/ig').then(({ igbo }) => igbo),
-  ha: () => import('./dictionaries/ha').then(({ hausa }) => hausa),
+  // The customer account's screens (/account) come with their own dictionary, merged in under the "account." prefix.
+  yo: () =>
+    Promise.all([import('./dictionaries/yo'), import('./dictionaries/account.yo')]).then(
+      ([{ yoruba }, { accountYoruba }]) => ({ ...yoruba, ...accountYoruba }),
+    ),
+  ig: () =>
+    Promise.all([import('./dictionaries/ig'), import('./dictionaries/account.ig')]).then(
+      ([{ igbo }, { accountIgbo }]) => ({ ...igbo, ...accountIgbo }),
+    ),
+  ha: () =>
+    Promise.all([import('./dictionaries/ha'), import('./dictionaries/account.ha')]).then(
+      ([{ hausa }, { accountHausa }]) => ({ ...hausa, ...accountHausa }),
+    ),
 };

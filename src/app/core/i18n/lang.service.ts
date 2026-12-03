@@ -1,5 +1,6 @@
 import { DOCUMENT } from '@angular/common';
 import { DestroyRef, Injectable, inject, signal } from '@angular/core';
+import { accountEnglish } from './dictionaries/account.en';
 import { applicationEnglish } from './dictionaries/application.en';
 import { english } from './dictionaries/en';
 import type { Dictionary } from './dictionaries/dictionary';
@@ -55,7 +56,13 @@ export class LangService {
   }
 
   t(key: string): string {
-    return this.locale().dictionary[key] ?? english[key] ?? applicationEnglish[key] ?? key;
+    return (
+      this.locale().dictionary[key] ??
+      english[key] ??
+      applicationEnglish[key] ??
+      accountEnglish[key] ??
+      key
+    );
   }
 
   private async applyLanguage(language: Lang): Promise<boolean> {

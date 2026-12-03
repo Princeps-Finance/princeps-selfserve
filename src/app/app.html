@@ -1,7 +1,9 @@
 <app-pwa-banner />
 <router-outlet />
 <app-toast-host />
-<app-help-launcher />
+@if (!onAccount()) {
+  <app-help-launcher />
+}
 @defer (when privacy.isOpen()) {
   <app-privacy-dialog />
 }
