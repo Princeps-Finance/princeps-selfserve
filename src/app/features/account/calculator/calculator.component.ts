@@ -19,6 +19,7 @@ import type {
 } from '../data-access/account-contract';
 import { ACCOUNT_API } from '../data-access/account-api';
 import { ReferenceDataStore } from '../../apply/data-access/reference-data.store';
+import { FEATURES } from '../../../core/features';
 import { formatNaira } from '../format';
 import { TPipe } from '../../../core/i18n/t.pipe';
 import { CardComponent } from '../ui/card.component';
@@ -49,6 +50,9 @@ const WORK: readonly WorkOption[] = [
   { key: 'corper', label: 'account.calc.work.corper', hint: 'account.calc.work.corper.hint' },
   { key: 'private', label: 'account.calc.work.private', hint: 'account.calc.work.private.hint' },
 ];
+
+/** The API turns "Other (manual review)" away on Dedukt (400), so it is never offered there. */
+const isOther = (value: string) => value.trim().toLowerCase() === 'other';
 
 /**
  * "How much could I get?" with the same questions and the same order as the application portal's check: who you work for,
@@ -134,8 +138,37 @@ const WORK: readonly WorkOption[] = [
       <!-- 2. Your salary account -->
       @if (step() === 'salary') {
         <app-card variant="elevated">
-          <h2 class="q">{{ 'account.calc.salary.' + channel() | t }}</h2>
+          <h2 class="q">{{ salaryTitle() | t }}</h2>
           <form class="form" [formGroup]="form" (ngSubmit)="check()" novalidate>
+            @if (channels().length > 1) {
+              <span class="label" id="channel-label">{{ 'step.salary.channel.label' | t }}</span>
+              <ul
+                class="options"
+                role="radiogroup"
+                aria-labelledby="channel-label"
+                aria-describedby="channel-hint"
+              >
+                @for (c of channels(); track c) {
+                  <li>
+                    <button
+                      type="button"
+                      role="radio"
+                      class="option"
+                      [attr.aria-checked]="channel() === c"
+                      (click)="chooseChannel(c)"
+                    >
+                      <span class="option-body"
+                        ><span class="option-label">{{
+                          'step.mandate.channel.' + c | t
+                        }}</span></span
+                      >
+                      <span class="mark" aria-hidden="true"></span>
+                    </button>
+                  </li>
+                }
+              </ul>
+              <p class="note" id="channel-hint">{{ 'step.salary.channel.hint' | t }}</p>
+            }
             @if (needsEmployer()) {
               <label class="label" for="employer">{{ 'account.calc.employer' | t }}</label>
               <app-select-field
@@ -208,25 +241,27 @@ const WORK: readonly WorkOption[] = [
               }
             </div>
 
-            <!-- The staff number is always sent: the IPPIS number for federal staff, the staff or service number otherwise. -->
-            <label class="label" for="ippis">{{
-              (channel() === 'ippis' ? 'account.calc.ippis' : 'salary.serviceNumber') | t
-            }}</label>
-            <input
-              id="ippis"
-              class="input"
-              type="text"
-              [attr.inputmode]="channel() === 'ippis' ? 'numeric' : null"
-              autocomplete="off"
-              formControlName="ippisNumber"
-              [attr.aria-invalid]="
-                form.controls.ippisNumber.invalid && form.controls.ippisNumber.touched
-                  ? 'true'
-                  : null
-              "
-            />
-            @if (channel() === 'ippis') {
-              <p class="note">{{ 'account.calc.ippis.hint' | t }}</p>
+            <!-- IPPIS asks for the IPPIS number, Dedukt for the staff number. Remita needs neither: it goes by the account and BVN. -->
+            @if (needsStaffNumber()) {
+              <label class="label" for="ippis">{{
+                (channel() === 'ippis' ? 'account.calc.ippis' : 'salary.serviceNumber') | t
+              }}</label>
+              <input
+                id="ippis"
+                class="input"
+                type="text"
+                [attr.inputmode]="channel() === 'ippis' ? 'numeric' : null"
+                autocomplete="off"
+                formControlName="ippisNumber"
+                [attr.aria-invalid]="
+                  form.controls.ippisNumber.invalid && form.controls.ippisNumber.touched
+                    ? 'true'
+                    : null
+                "
+              />
+              @if (channel() === 'ippis') {
+                <p class="note">{{ 'account.calc.ippis.hint' | t }}</p>
+              }
             }
 
             @if (problem()) {
@@ -520,9 +555,11 @@ export class CalculatorComponent implements OnInit, OnDestroy {
   protected readonly applyUrl = APPLY_START;
   protected readonly work = WORK;
   private readonly reference = inject(ReferenceDataStore);
+  private readonly features = inject(FEATURES);
   /**
-   * Who the customer works for, as the API needs it: the MDA code for state staff, the employer id from the Dedukt list for
-   * federal and paramilitary staff. Both lists are the application's own (GET /api/v2/mdas and /api/v2/paramilitary/employers).
+   * On Dedukt only, who the customer works for, as the API needs it: the MDA code for state staff, the employer id from the
+   * Dedukt list for federal and paramilitary staff. Both lists are the application's own (GET /api/v2/mdas and
+   * /api/v2/paramilitary/employers).
    */
   protected readonly employerOptions = signal<SelectOption[]>([]);
 
@@ -569,18 +606,41 @@ export class CalculatorComponent implements OnInit, OnDestroy {
     employer: '',
     bankCode: ['', [Validators.required]],
     accountNumber: ['', [Validators.required, Validators.pattern(/^\d{10}$/)]],
-    ippisNumber: ['', [Validators.required]],
+    ippisNumber: '',
   });
 
-  /** How the salary is paid follows from who the customer works for. */
+  /**
+   * The ways this customer's salary can be paid, the usual one first. Federal Remita follows the application's own switch, so the
+   * calculator never offers a route the application cannot take yet.
+   */
+  protected readonly channels = computed<readonly SalaryChannel[]>(() => {
+    switch (this.chosen()) {
+      case 'federal':
+        return this.features.remitaSalary ? ['ippis', 'remita', 'dedukt'] : ['ippis', 'dedukt'];
+      case 'state':
+        return ['remita', 'dedukt'];
+      case 'paramilitary':
+        return ['dedukt'];
+      default:
+        return ['remita'];
+    }
+  });
+  private readonly picked = signal<SalaryChannel | null>(null);
   protected readonly channel = computed<SalaryChannel>(() => {
-    const w = this.chosen();
-    return w === 'state' || w === 'corper' ? 'remita' : w === 'paramilitary' ? 'dedukt' : 'ippis';
+    const picked = this.picked();
+    return picked && this.channels().includes(picked) ? picked : this.channels()[0];
   });
-  protected readonly needsEmployer = computed(() => {
-    const w = this.chosen();
-    return w === 'state' || w === 'federal' || w === 'paramilitary';
-  });
+  /** Only Dedukt asks who the employer is. */
+  protected readonly needsEmployer = computed(() => this.channel() === 'dedukt');
+  /** IPPIS needs the IPPIS number and Dedukt the staff number; Remita needs neither. */
+  protected readonly needsStaffNumber = computed(() => this.channel() !== 'remita');
+  protected readonly salaryTitle = computed(() =>
+    this.chosen() === 'paramilitary'
+      ? 'account.calc.salary.dedukt'
+      : this.channel() === 'ippis'
+        ? 'account.calc.salary.ippis'
+        : 'account.calc.salary.remita',
+  );
   protected readonly canContinue = computed(() => {
     const w = this.chosen();
     if (!w || w === 'private') return false;
@@ -620,18 +680,35 @@ export class CalculatorComponent implements OnInit, OnDestroy {
 
   protected toSalary(): void {
     if (!this.canContinue()) return;
-    this.problem.set('');
-    this.form.controls.employer.reset('');
-    this.form.controls.employer.setValidators(this.needsEmployer() ? Validators.required : null);
-    this.form.controls.employer.updateValueAndValidity();
-    void this.loadEmployers();
+    this.picked.set(null);
+    this.useChannel();
     this.step.set('salary');
+  }
+
+  protected chooseChannel(c: SalaryChannel): void {
+    if (c === this.channel()) return;
+    this.picked.set(c);
+    this.useChannel();
+  }
+
+  /** Sets the employer and staff-number fields up for the channel now chosen. */
+  private useChannel(): void {
+    this.problem.set('');
+    const { employer, ippisNumber } = this.form.controls;
+    employer.reset('');
+    employer.setValidators(this.needsEmployer() ? Validators.required : null);
+    employer.updateValueAndValidity();
+    ippisNumber.setValidators(this.needsStaffNumber() ? Validators.required : null);
+    ippisNumber.updateValueAndValidity();
+    void this.loadEmployers();
   }
 
   private async loadEmployers(): Promise<void> {
     const w = this.chosen();
+    const c = this.channel();
     this.employerOptions.set([]);
     if (!this.needsEmployer()) return;
+    const current = () => this.chosen() === w && this.channel() === c;
     try {
       const options: SelectOption[] =
         w === 'state'
@@ -640,9 +717,9 @@ export class CalculatorComponent implements OnInit, OnDestroy {
               label: `${m.name} · ${m.state}`,
             }))
           : (await this.reference.employers()).map((e) => ({ value: e.id, label: e.name }));
-      if (this.chosen() === w) this.employerOptions.set(options);
+      if (current()) this.employerOptions.set(options.filter((o) => !isOther(String(o.value))));
     } catch {
-      if (this.chosen() === w) this.problem.set('account.calc.error.down');
+      if (current()) this.problem.set('account.calc.error.down');
     }
   }
 
@@ -684,7 +761,7 @@ export class CalculatorComponent implements OnInit, OnDestroy {
       this.form.controls.employer.invalid ||
       this.form.controls.bankCode.invalid ||
       this.form.controls.accountNumber.invalid ||
-      !staffNumber ||
+      (this.needsStaffNumber() && !staffNumber) ||
       !this.lookupReady()
     )
       return;
@@ -702,8 +779,9 @@ export class CalculatorComponent implements OnInit, OnDestroy {
       channel: this.channel(),
       bankCode: v.bankCode,
       accountNumber: v.accountNumber,
-      // Always the staff number; the employer is the MDA code (state) or the Dedukt employer id (federal, paramilitary).
-      ippisNumber: staffNumber,
+      // IPPIS: the IPPIS number. Dedukt: the staff number and the employer (MDA code for state, Dedukt employer id otherwise).
+      // Remita: neither.
+      ...(this.needsStaffNumber() ? { ippisNumber: staffNumber } : {}),
       ...(this.needsEmployer() ? { employer: v.employer } : {}),
     };
     this.busy.set(true);

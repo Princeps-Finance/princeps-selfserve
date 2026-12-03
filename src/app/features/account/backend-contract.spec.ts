@@ -14,8 +14,10 @@ const wrapped = (data: unknown) => ({ statusCode: 200, status: 'success', code: 
 interface CalculatorSteps {
   choose(work: string): void;
   toSalary(): void;
+  chooseChannel(channel: string): void;
   check(): Promise<void>;
   form: { patchValue(value: Record<string, string>): void };
+  employerOptions(): { value: string }[];
 }
 
 describe('loan calculator: what it sends to POST /api/account/eligibility', () => {
@@ -33,7 +35,7 @@ describe('loan calculator: what it sends to POST /api/account/eligibility', () =
     http = TestBed.inject(HttpTestingController);
   });
 
-  async function startCalculator() {
+  async function startCalculator(work: string) {
     const fixture = TestBed.createComponent(CalculatorComponent);
     fixture.detectChanges();
     (await vi.waitFor(() => http.expectOne(account('/banks')))).flush(
@@ -43,16 +45,31 @@ describe('loan calculator: what it sends to POST /api/account/eligibility', () =
       status: 503,
       statusText: 'Unavailable',
     });
-    return fixture.componentInstance as unknown as CalculatorSteps;
+    const calc = fixture.componentInstance as unknown as CalculatorSteps;
+    calc.choose(work);
+    calc.toSalary();
+    return calc;
   }
 
-  async function fillSalaryAndCheck(calc: CalculatorSteps, employer: string, staffNumber: string) {
-    calc.form.patchValue({
-      employer,
-      bankCode: '058',
-      accountNumber: '0123456789',
-      ippisNumber: ` ${staffNumber} `,
-    });
+  async function answerMdas() {
+    (await vi.waitFor(() => http.expectOne(v2('/mdas')))).flush(
+      wrapped([
+        { code: 'ADSUBEB', name: 'State Universal Basic Education Board', state: 'Adamawa' },
+      ]),
+    );
+  }
+
+  async function answerDeduktEmployers() {
+    (await vi.waitFor(() => http.expectOne(v2('/paramilitary/employers')))).flush(
+      wrapped([
+        { id: 'emp-nscdc', name: 'NSCDC' },
+        { id: 'other', name: 'Other (manual review)' },
+      ]),
+    );
+  }
+
+  async function fillSalaryAndCheck(calc: CalculatorSteps, fields: Record<string, string> = {}) {
+    calc.form.patchValue({ bankCode: '058', accountNumber: '0123456789', ...fields });
     // Changing the bank and the account number each start a name lookup; only the latest counts.
     const lookups = await vi.waitFor(() => {
       const found = http.match(account('/resolve-account'));
@@ -67,39 +84,78 @@ describe('loan calculator: what it sends to POST /api/account/eligibility', () =
     );
     request.flush(wrapped({ status: 'not-found' }));
     await checking;
+    http.expectNone(v2('/mdas'));
+    http.expectNone(v2('/paramilitary/employers'));
     return request.request.body;
   }
 
-  it('sends the MDA code as the employer for state staff, with the staff number', async () => {
-    const calc = await startCalculator();
-    calc.choose('state');
-    calc.toSalary();
-    (await vi.waitFor(() => http.expectOne(v2('/mdas')))).flush(
-      wrapped([
-        { code: 'ADSUBEB', name: 'State Universal Basic Education Board', state: 'Adamawa' },
-      ]),
+  const salary = { bankCode: '058', accountNumber: '0123456789' };
+
+  it('federal on IPPIS: the IPPIS number, no employer', async () => {
+    const calc = await startCalculator('federal');
+    const body = await fillSalaryAndCheck(calc, { ippisNumber: ' 778812 ' });
+    expect(body).toEqual({
+      employmentType: 'government',
+      governmentLevel: 'federal',
+      channel: 'ippis',
+      ...salary,
+      ippisNumber: '778812',
+    });
+  });
+
+  it('federal on Dedukt: the Dedukt employer id and the staff number, never "Other"', async () => {
+    const calc = await startCalculator('federal');
+    calc.chooseChannel('dedukt');
+    await answerDeduktEmployers();
+    await vi.waitFor(() =>
+      expect(calc.employerOptions().map((o) => o.value)).toEqual(['emp-nscdc']),
     );
-    const body = await fillSalaryAndCheck(calc, 'ADSUBEB', 'AD-4471');
+    const body = await fillSalaryAndCheck(calc, { employer: 'emp-nscdc', ippisNumber: 'FG-31' });
+    expect(body).toMatchObject({ channel: 'dedukt', employer: 'emp-nscdc', ippisNumber: 'FG-31' });
+  });
+
+  it('state on Remita (the usual way): neither employer nor staff number', async () => {
+    const calc = await startCalculator('state');
+    const body = await fillSalaryAndCheck(calc, { ippisNumber: 'left over' });
     expect(body).toEqual({
       employmentType: 'government',
       governmentLevel: 'state',
       channel: 'remita',
-      bankCode: '058',
-      accountNumber: '0123456789',
+      ...salary,
+    });
+  });
+
+  it('state on Dedukt: the MDA code as the employer, with the staff number', async () => {
+    const calc = await startCalculator('state');
+    calc.chooseChannel('dedukt');
+    await answerMdas();
+    const body = await fillSalaryAndCheck(calc, { employer: 'ADSUBEB', ippisNumber: ' AD-4471 ' });
+    expect(body).toEqual({
+      employmentType: 'government',
+      governmentLevel: 'state',
+      channel: 'dedukt',
+      ...salary,
       ippisNumber: 'AD-4471',
       employer: 'ADSUBEB',
     });
   });
 
-  it('sends the Dedukt employer id for paramilitary staff, with the staff number', async () => {
-    const calc = await startCalculator();
-    calc.choose('paramilitary');
-    calc.toSalary();
-    (await vi.waitFor(() => http.expectOne(v2('/paramilitary/employers')))).flush(
-      wrapped([{ id: 'emp-nscdc', name: 'NSCDC' }]),
-    );
-    const body = await fillSalaryAndCheck(calc, 'emp-nscdc', '778812');
+  it('paramilitary: always Dedukt, with the employer id and the staff number', async () => {
+    const calc = await startCalculator('paramilitary');
+    await answerDeduktEmployers();
+    const body = await fillSalaryAndCheck(calc, { employer: 'emp-nscdc', ippisNumber: '778812' });
     expect(body).toMatchObject({ channel: 'dedukt', employer: 'emp-nscdc', ippisNumber: '778812' });
+  });
+
+  it('corper: Remita with the months left, and no staff number', async () => {
+    const calc = await startCalculator('corper');
+    const body = await fillSalaryAndCheck(calc);
+    expect(body).toEqual({
+      employmentType: 'corper',
+      nyscMonthsRemaining: 6,
+      channel: 'remita',
+      ...salary,
+    });
   });
 });
 
